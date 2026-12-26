@@ -12,10 +12,10 @@
 	url = https://github.com/minecraft-linux/properties-parser.git
 [submodule "simple-ipc"]
 	path = simple-ipc
-	url = https://github.com/MCMrARM/simple-ipc.git
+	url = https://github.com/ElMiloPy/simple-ipc.git
 [submodule "daemon-utils"]
 	path = daemon-utils
-	url = https://github.com/minecraft-linux/daemon-utils.git
+	url = https://github.com/ElMiloPy/daemon-utils.git
 [submodule "msa-daemon-client"]
 	path = msa-daemon-client
 	url = https://github.com/minecraft-linux/msa-daemon-client.git
@@ -30,19 +30,19 @@
 	url = https://github.com/ElMiloPy/game-window.git
 [submodule "file-picker"]
 	path = file-picker
-	url = https://github.com/minecraft-linux/file-picker.git
+	url = https://github.com/ElMiloPy/file-picker.git
 [submodule "cll-telemetry"]
 	path = cll-telemetry
-	url = https://github.com/minecraft-linux/cll-telemetry.git
+	url = https://github.com/ElMiloPy/cll-telemetry.git
 [submodule "minecraft-imported-symbols"]
 	path = minecraft-imported-symbols
 	url = https://github.com/minecraft-linux/minecraft-imported-symbols.git
 [submodule "mcpelauncher-common"]
 	path = mcpelauncher-common
-	url = https://github.com/minecraft-linux/mcpelauncher-common.git
+	url = https://github.com/ElMiloPy/mcpelauncher-common.git
 [submodule "mcpelauncher-core"]
 	path = mcpelauncher-core
-	url = https://github.com/minecraft-linux/mcpelauncher-core.git
+	url = https://github.com/ElMiloPy/mcpelauncher-core.git
 [submodule "mcpelauncher-client"]
 	path = mcpelauncher-client
 	url = https://github.com/ElMiloPy/mcpelauncher-client.git
@@ -66,7 +66,7 @@
 	url = https://github.com/minecraft-linux/android-support-headers.git
 [submodule "libc-shim"]
 	path = libc-shim
-	url = https://github.com/minecraft-linux/libc-shim.git
+	url = https://github.com/ElMiloPy/libc-shim.git
 [submodule "mcpelauncher-linker"]
 	path = mcpelauncher-linker
 	url = https://github.com/minecraft-linux/mcpelauncher-linker.git
@@ -75,7 +75,7 @@
 	url = https://github.com/freundTech/mcpelauncher-webview
 [submodule "libjnivm"]
 	path = libjnivm
-	url = https://github.com/ChristopherHX/libjnivm.git
+	url = https://github.com/ElMiloPy/libjnivm.git
 [submodule "mcpelauncher-errorwindow"]
 	path = mcpelauncher-errorwindow
 	url = https://github.com/minecraft-linux/mcpelauncher-errorwindow.git
