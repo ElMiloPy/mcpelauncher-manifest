@@ -308,6 +308,10 @@ void* win32_elf_symbol(Win32ElfHandle* handle, const std::string& name) {
 
 void* win32_elf_base(Win32ElfHandle* handle) { return handle ? handle->base : nullptr; }
 
+std::size_t win32_elf_image_size(Win32ElfHandle* handle) {
+    return handle ? handle->image_size : 0;
+}
+
 void win32_elf_unload(Win32ElfHandle* handle) {
     if (!handle) return;
     // DT_FINI / fini_array are intentionally not called yet: unloading

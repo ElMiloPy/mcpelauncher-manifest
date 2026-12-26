@@ -31,6 +31,7 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
                                std::string& error);
 void* win32_elf_symbol(Win32ElfHandle* handle, const std::string& name);
 void* win32_elf_base(Win32ElfHandle* handle);
+std::size_t win32_elf_image_size(Win32ElfHandle* handle);
 void win32_elf_unload(Win32ElfHandle* handle);
 
 // Registry that loads a library and its DT_NEEDED dependencies in

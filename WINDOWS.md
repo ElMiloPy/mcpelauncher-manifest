@@ -56,6 +56,31 @@ compiled test `.so`, and rejects non-ELF input.
   `DT_INIT_ARRAY`. This replaces `mcpelauncher-linker`, which is
   Android's Bionic linker and is Linux-only.
 
+## Verified under Wine (Proton-GE 11-20)
+
+The Win32 ELF loader is not just cross-compiled: it loads the real
+1.26.71.1 libraries from the Flatpak install and runs them.
+
+- `test_registry_real` loads `libminecraftpe.so` (all 5 handles:
+  `libpairipcore`, `libfmod`, `libc++_shared`, `libHttpClient.Android`,
+  `libminecraftpe`) and runs every initializer. `libpairipcore`'s
+  `JNI_OnLoad` (called first, with the fake `JavaVM`/`JNIEnv` tables in
+  the test) initializes PairIP, which unlocks `libminecraftpe`'s
+  `DT_INIT` (`ExecuteProgram`); the game's own `JNI_OnLoad` then
+  returns `0x10004` (`JNI_VERSION_1_4`). `test_linker_win32` exercises
+  the same load through the `linker::` API (`win32/linker_win32.cpp`).
+- Host symbols are `sysv_abi` wrappers over MinGW functions
+  (`win32/host_wrappers_win32.cpp`); raw MinGW addresses crash guest
+  code. Resolver order matters: real host symbols first, then guest
+  exports, then a no-op stub (guest libraries export e.g.
+  `__emutls_get_address` / `__cxa_thread_atexit` whose implementations
+  need TLS setup the host provides).
+- Debug builds are fully verified. Release builds fault in
+  `libfmod`'s first initializer (an optimization-sensitive bug in the
+  host code, still open); `win32-compat` sources are pinned to `-O1`
+  as a partial workaround. Use `-DCMAKE_BUILD_TYPE=Debug` for the
+  win32 tests until that is fixed.
+
 ## What does not work yet (blockers)
 
 The full client does **not** build or run on Windows. Configuring

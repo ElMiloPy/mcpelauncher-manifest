@@ -14,11 +14,13 @@ add_library(win32-compat STATIC elf_parse.cpp)
 target_include_directories(win32-compat PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(WIN32)
-    target_sources(win32-compat PRIVATE elf_loader_win32.cpp posix_shim_win32.cpp host_wrappers_win32.cpp)
+    target_sources(win32-compat PRIVATE elf_loader_win32.cpp posix_shim_win32.cpp host_wrappers_win32.cpp linker_win32.cpp)
     # sysv_abi wrappers that call guest callbacks otherwise generate
-    # SEH/LSDA info MinGW's assembler rejects.
-    set_source_files_properties(host_wrappers_win32.cpp PROPERTIES
-        COMPILE_OPTIONS -fno-exceptions)
+    # SEH/LSDA info MinGW's assembler rejects, and at -O3 the
+    # sysv_abi -> MS-ABI forwarding miscompiles (pairipcore's first
+    # initializer faults); pin this file to -O1.
+    set_source_files_properties(host_wrappers_win32.cpp elf_loader_win32.cpp linker_win32.cpp posix_shim_win32.cpp elf_parse.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-exceptions;-O1")
     target_link_libraries(win32-compat PRIVATE kernel32 ws2_32)
     # zlib built for MinGW (scripts/build-zlib-mingw.sh); guest libraries
     # import inflate/deflate from libz.so.
@@ -43,5 +45,9 @@ if(WIN32_PORT_TESTS)
             -Wl,-Bstatic winpthread -Wl,-Bdynamic)
         # libminecraftpe's JNI_OnLoad uses a multi-MB stack frame.
         target_link_options(test_registry_real PRIVATE -Wl,--stack,67108864)
+        add_executable(test_linker_win32 tests/test_linker_win32.cpp)
+        target_link_libraries(test_linker_win32 PRIVATE win32-compat
+            -Wl,-Bstatic winpthread -Wl,-Bdynamic)
+        target_link_options(test_linker_win32 PRIVATE -Wl,--stack,67108864)
     endif()
 endif()
