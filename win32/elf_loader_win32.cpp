@@ -62,6 +62,9 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
                                     std::istreambuf_iterator<char>());
     auto parsed = parse_elf64(bytes);
     if (!parsed.ok) { error = parsed.error; return nullptr; }
+    std::fprintf(stderr, "[win32-elf] %s: parsed ok, %zu segments, %zu dynsyms, %zu relas, %zu rels\n",
+                 path.c_str(), parsed.segments.size(), parsed.dynsyms.size(),
+                 parsed.relas.size(), parsed.rels.size());
 
     const std::uint64_t span = parsed.max_vaddr - parsed.base_vaddr;
     if (span == 0 || span > 0x100000000ull) { error = "implausible load span"; return nullptr; }
@@ -223,8 +226,11 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
         char* argv[] = {const_cast<char*>("mcpelauncher-win"), nullptr};
         char* envp[] = {nullptr};
         if (parsed.init != 0) {
+            std::fprintf(stderr, "[win32-elf] %s: calling DT_INIT at %p\n", path.c_str(),
+                         static_cast<void*>(base + (parsed.init - parsed.base_vaddr)));
             auto fn = reinterpret_cast<InitFn>(base + (parsed.init - parsed.base_vaddr));
             fn(1, argv, envp);
+            std::fprintf(stderr, "[win32-elf] %s: DT_INIT returned\n", path.c_str());
         }
         for (std::uint64_t i = 0; i < parsed.init_array_count; ++i) {
             auto* slot = reinterpret_cast<void**>(base + (parsed.init_array - parsed.base_vaddr)) + i;

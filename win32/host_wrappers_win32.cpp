@@ -14,8 +14,11 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <clocale>
+#include <cwctype>
 #include <dirent.h>
 #include <semaphore.h>
+#include <wctype.h>
 #include <windows.h>
 #include <winsock2.h>
 #include <zlib.h>
@@ -138,6 +141,8 @@ __attribute__((sysv_abi)) int w_chmod(const char* p, int mode) { return chmod(p,
 __attribute__((sysv_abi)) int w_stat(const char* p, void* buf) { return stat(p, static_cast<struct stat*>(buf)); }
 __attribute__((sysv_abi)) int w_fstat(int fd, void* buf) { return fstat(fd, static_cast<struct stat*>(buf)); }
 __attribute__((sysv_abi)) void* w_mmap(void* addr, std::size_t len, int prot, int flags, int fd, long off) {
+    std::fprintf(stderr, "[w_mmap] addr=%p len=0x%zx prot=%d flags=%d fd=%d off=%ld\n",
+                 addr, len, prot, flags, fd, off);
     (void)fd; (void)off;
     return win32_mmap(addr, len, prot, flags);
 }
@@ -385,6 +390,100 @@ __attribute__((sysv_abi)) int w_sem_destroy(void* sem) { return sem_destroy(stat
 __attribute__((sysv_abi)) int w_sem_post(void* sem) { return sem_post(static_cast<sem_t*>(sem)); }
 __attribute__((sysv_abi)) int w_sem_wait(void* sem) { return sem_wait(static_cast<sem_t*>(sem)); }
 
+// C++ exception runtime (libstdc++ / libgcc). Declared weak so the
+// wrappers link even if a symbol is absent from the static archive;
+// the host resolves them at runtime from libstdc++-6.
+extern "C" {
+void* __cxa_allocate_exception(std::size_t) __attribute__((weak));
+void __cxa_free_exception(void*) __attribute__((weak));
+void __cxa_throw(void*, void*, void*) __attribute__((weak));
+void* __cxa_begin_catch(void*) __attribute__((weak));
+void __cxa_end_catch() __attribute__((weak));
+void __cxa_rethrow() __attribute__((weak));
+void* __cxa_get_exception_ptr(void*) __attribute__((weak));
+void __cxa_thread_atexit_impl(void (*)(void*), void*, void*) __attribute__((weak));
+int __gxx_personality_v0(int, unsigned long, void*, void*, void*) __attribute__((weak));
+}
+__attribute__((sysv_abi)) void* w_cxa_allocate_exception(std::size_t n) { return __cxa_allocate_exception(n); }
+__attribute__((sysv_abi)) void w_cxa_free_exception(void* e) { __cxa_free_exception(e); }
+__attribute__((sysv_abi)) void w_cxa_throw(void* ex, void* type, void* ctor) { __cxa_throw(ex, type, ctor); }
+__attribute__((sysv_abi)) void* w_cxa_begin_catch(void* e) { return __cxa_begin_catch(e); }
+__attribute__((sysv_abi)) void w_cxa_end_catch() { __cxa_end_catch(); }
+__attribute__((sysv_abi)) void w_cxa_rethrow() { __cxa_rethrow(); }
+__attribute__((sysv_abi)) void* w_cxa_get_exception_ptr(void* e) { return __cxa_get_exception_ptr(e); }
+__attribute__((sysv_abi)) void w_cxa_thread_atexit_impl(void (*fn)(void*), void* arg, void* dso) {
+    __cxa_thread_atexit_impl(fn, arg, dso);
+}
+__attribute__((sysv_abi)) int w_gxx_personality_v0(int version, unsigned long actions, void* state,
+                                                    void* context, void* this_ex) {
+    return __gxx_personality_v0(version, actions, state, context, this_ex);
+}
+
+// Locale / wide-char functions: MinGW has no *_l variants; forward to
+// the C-locale versions (the guest only uses the default locale).
+__attribute__((sysv_abi)) int w_iswalpha_l(wint_t c, void* loc) { (void)loc; return std::iswalpha(c); }
+__attribute__((sysv_abi)) int w_iswblank_l(wint_t c, void* loc) { (void)loc; return std::iswblank(c); }
+__attribute__((sysv_abi)) int w_iswcntrl_l(wint_t c, void* loc) { (void)loc; return std::iswcntrl(c); }
+__attribute__((sysv_abi)) int w_iswdigit_l(wint_t c, void* loc) { (void)loc; return std::iswdigit(c); }
+__attribute__((sysv_abi)) int w_iswlower_l(wint_t c, void* loc) { (void)loc; return std::iswlower(c); }
+__attribute__((sysv_abi)) int w_iswprint_l(wint_t c, void* loc) { (void)loc; return std::iswprint(c); }
+__attribute__((sysv_abi)) int w_iswpunct_l(wint_t c, void* loc) { (void)loc; return std::iswpunct(c); }
+__attribute__((sysv_abi)) int w_iswspace_l(wint_t c, void* loc) { (void)loc; return std::iswspace(c); }
+__attribute__((sysv_abi)) int w_iswupper_l(wint_t c, void* loc) { (void)loc; return std::iswupper(c); }
+__attribute__((sysv_abi)) int w_iswxdigit_l(wint_t c, void* loc) { (void)loc; return std::iswxdigit(c); }
+__attribute__((sysv_abi)) wint_t w_btowc(int c) { return std::btowc(c); }
+__attribute__((sysv_abi)) int w_wctob(wint_t c) { return std::wctob(c); }
+__attribute__((sysv_abi)) int w_mbrlen(const char* s, std::size_t n, void* ps) {
+    return std::mbrlen(s, n, static_cast<std::mbstate_t*>(ps));
+}
+__attribute__((sysv_abi)) int w_mbrtowc(wchar_t* wc, const char* s, std::size_t n, void* ps) {
+    return std::mbrtowc(wc, s, n, static_cast<std::mbstate_t*>(ps));
+}
+__attribute__((sysv_abi)) int w_mbtowc(wchar_t* wc, const char* s, std::size_t n) {
+    return std::mbtowc(wc, s, n);
+}
+__attribute__((sysv_abi)) int w_fputwc(wint_t c, void* f) { return std::fputwc(c, static_cast<std::FILE*>(f)); }
+__attribute__((sysv_abi)) wint_t w_getwc(void* f) { return std::getwc(static_cast<std::FILE*>(f)); }
+__attribute__((sysv_abi)) int w_ungetwc(wint_t c, void* f) { return std::ungetwc(c, static_cast<std::FILE*>(f)); }
+__attribute__((sysv_abi)) int w_getc(void* f) { return std::getc(static_cast<std::FILE*>(f)); }
+__attribute__((sysv_abi)) int w_ungetc(int c, void* f) { return std::ungetc(c, static_cast<std::FILE*>(f)); }
+__attribute__((sysv_abi)) long w_fseeko(void* f, long off, int whence) {
+    return ::fseeko(static_cast<std::FILE*>(f), off, whence);
+}
+__attribute__((sysv_abi)) long w_ftello(void* f) { return ::ftello(static_cast<std::FILE*>(f)); }
+__attribute__((sysv_abi)) int w_chdir(const char* path) { return ::chdir(path); }
+__attribute__((sysv_abi)) char* w_getcwd(char* buf, std::size_t size) { return ::getcwd(buf, size); }
+__attribute__((sysv_abi)) int w_ftruncate(int fd, long length) { return _chsize(fd, static_cast<long>(length)); }
+__attribute__((sysv_abi)) int w_truncate(const char* path, long length) { (void)path; (void)length; return 0; }
+__attribute__((sysv_abi)) int w_fchmod(int fd, int mode) { (void)fd; (void)mode; return 0; }
+__attribute__((sysv_abi)) int w_fchmodat(int dirfd, const char* path, int mode, int flags) {
+    (void)dirfd; (void)flags; return w_chmod(path, mode);
+}
+__attribute__((sysv_abi)) int w_link(const char* oldp, const char* newp) { return 0; }
+__attribute__((sysv_abi)) int w_symlink(const char* target, const char* linkpath) { (void)target; (void)linkpath; return -1; }
+__attribute__((sysv_abi)) int w_readlink(const char* path, char* buf, std::size_t len) {
+    (void)path; (void)buf; (void)len; return -1;
+}
+__attribute__((sysv_abi)) int w_openat(int dirfd, const char* path, int flags, ...) {
+    (void)dirfd; (void)flags; return open(path, flags);
+}
+__attribute__((sysv_abi)) int w_unlinkat(int dirfd, const char* path, int flags) {
+    (void)dirfd; (void)flags; return unlink(path);
+}
+__attribute__((sysv_abi)) void* w_fdopendir(int fd) { (void)fd; return nullptr; }
+__attribute__((sysv_abi)) int w_ioctl(int fd, unsigned long request, ...) {
+    (void)fd; (void)request; return 0;
+}
+__attribute__((sysv_abi)) int w_pathconf(const char* path, int name) { (void)path; (void)name; return 4096; }
+__attribute__((sysv_abi)) void* w_newlocale(int mask, const char* loc, void* base) { (void)mask; (void)loc; (void)base; return nullptr; }
+__attribute__((sysv_abi)) void w_freelocale(void* loc) { (void)loc; }
+__attribute__((sysv_abi)) void w_android_set_abort_message(const char* msg) { (void)msg; }
+__attribute__((sysv_abi)) void w_openlog(const char* ident, int option, int facility) {
+    (void)ident; (void)option; (void)facility;
+}
+__attribute__((sysv_abi)) void w_closelog() {}
+__attribute__((sysv_abi)) int w_syslog(int priority, const char* fmt, ...) { (void)priority; (void)fmt; return 0; }
+
 // Emulated TLS, as in the test harness: one block per control pointer.
 __attribute__((sysv_abi)) void* w_emutls_get_address(void* control) {
     static std::map<void*, void*> blocks;
@@ -570,6 +669,57 @@ void* host_symbol(const std::string& name) {
         {"sem_destroy", reinterpret_cast<void*>(&w_sem_destroy)},
         {"sem_post", reinterpret_cast<void*>(&w_sem_post)},
         {"sem_wait", reinterpret_cast<void*>(&w_sem_wait)},
+        {"__cxa_allocate_exception", reinterpret_cast<void*>(&w_cxa_allocate_exception)},
+        {"__cxa_free_exception", reinterpret_cast<void*>(&w_cxa_free_exception)},
+        {"__cxa_throw", reinterpret_cast<void*>(&w_cxa_throw)},
+        {"__cxa_begin_catch", reinterpret_cast<void*>(&w_cxa_begin_catch)},
+        {"__cxa_end_catch", reinterpret_cast<void*>(&w_cxa_end_catch)},
+        {"__cxa_rethrow", reinterpret_cast<void*>(&w_cxa_rethrow)},
+        {"__cxa_get_exception_ptr", reinterpret_cast<void*>(&w_cxa_get_exception_ptr)},
+        {"__cxa_thread_atexit_impl", reinterpret_cast<void*>(&w_cxa_thread_atexit_impl)},
+        {"__gxx_personality_v0", reinterpret_cast<void*>(&w_gxx_personality_v0)},
+        {"iswalpha_l", reinterpret_cast<void*>(&w_iswalpha_l)},
+        {"iswblank_l", reinterpret_cast<void*>(&w_iswblank_l)},
+        {"iswcntrl_l", reinterpret_cast<void*>(&w_iswcntrl_l)},
+        {"iswdigit_l", reinterpret_cast<void*>(&w_iswdigit_l)},
+        {"iswlower_l", reinterpret_cast<void*>(&w_iswlower_l)},
+        {"iswprint_l", reinterpret_cast<void*>(&w_iswprint_l)},
+        {"iswpunct_l", reinterpret_cast<void*>(&w_iswpunct_l)},
+        {"iswspace_l", reinterpret_cast<void*>(&w_iswspace_l)},
+        {"iswupper_l", reinterpret_cast<void*>(&w_iswupper_l)},
+        {"iswxdigit_l", reinterpret_cast<void*>(&w_iswxdigit_l)},
+        {"btowc", reinterpret_cast<void*>(&w_btowc)},
+        {"wctob", reinterpret_cast<void*>(&w_wctob)},
+        {"mbrlen", reinterpret_cast<void*>(&w_mbrlen)},
+        {"mbrtowc", reinterpret_cast<void*>(&w_mbrtowc)},
+        {"mbtowc", reinterpret_cast<void*>(&w_mbtowc)},
+        {"fputwc", reinterpret_cast<void*>(&w_fputwc)},
+        {"getwc", reinterpret_cast<void*>(&w_getwc)},
+        {"ungetwc", reinterpret_cast<void*>(&w_ungetwc)},
+        {"getc", reinterpret_cast<void*>(&w_getc)},
+        {"ungetc", reinterpret_cast<void*>(&w_ungetc)},
+        {"fseeko", reinterpret_cast<void*>(&w_fseeko)},
+        {"ftello", reinterpret_cast<void*>(&w_ftello)},
+        {"chdir", reinterpret_cast<void*>(&w_chdir)},
+        {"getcwd", reinterpret_cast<void*>(&w_getcwd)},
+        {"ftruncate", reinterpret_cast<void*>(&w_ftruncate)},
+        {"truncate", reinterpret_cast<void*>(&w_truncate)},
+        {"fchmod", reinterpret_cast<void*>(&w_fchmod)},
+        {"fchmodat", reinterpret_cast<void*>(&w_fchmodat)},
+        {"link", reinterpret_cast<void*>(&w_link)},
+        {"symlink", reinterpret_cast<void*>(&w_symlink)},
+        {"readlink", reinterpret_cast<void*>(&w_readlink)},
+        {"openat", reinterpret_cast<void*>(&w_openat)},
+        {"unlinkat", reinterpret_cast<void*>(&w_unlinkat)},
+        {"fdopendir", reinterpret_cast<void*>(&w_fdopendir)},
+        {"ioctl", reinterpret_cast<void*>(&w_ioctl)},
+        {"pathconf", reinterpret_cast<void*>(&w_pathconf)},
+        {"newlocale", reinterpret_cast<void*>(&w_newlocale)},
+        {"freelocale", reinterpret_cast<void*>(&w_freelocale)},
+        {"android_set_abort_message", reinterpret_cast<void*>(&w_android_set_abort_message)},
+        {"openlog", reinterpret_cast<void*>(&w_openlog)},
+        {"closelog", reinterpret_cast<void*>(&w_closelog)},
+        {"syslog", reinterpret_cast<void*>(&w_syslog)},
     };
     for (const auto& entry : table) {
         if (name == entry.first) return entry.second;
