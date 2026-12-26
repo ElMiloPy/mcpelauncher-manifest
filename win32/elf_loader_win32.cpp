@@ -91,9 +91,23 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
     for (const auto& seg : parsed.segments) {
         if (seg.type != 1 /* PT_LOAD */) continue;
         auto* dst = base + (seg.vaddr - parsed.base_vaddr);
-        if (VirtualAlloc(dst, static_cast<SIZE_T>(page_up(seg.memsz)), MEM_COMMIT,
-                         PAGE_READWRITE) == nullptr) {
-            error = "VirtualAlloc commit failed";
+        // VirtualAlloc requires a page-aligned address; a segment may
+        // start mid-page (e.g. vaddr 0x3f00), so commit from the
+        // containing page and cover the in-page offset.
+        auto* commit_at = reinterpret_cast<std::uint8_t*>(
+            page_down(reinterpret_cast<std::uint64_t>(dst)));
+        const std::size_t commit_size =
+            static_cast<std::size_t>(page_up(static_cast<std::size_t>(dst - commit_at) +
+                                             static_cast<std::size_t>(seg.memsz)));
+        if (VirtualAlloc(commit_at, commit_size, MEM_COMMIT, PAGE_READWRITE) == nullptr) {
+            char buf[256];
+            std::snprintf(buf, sizeof(buf),
+                          "VirtualAlloc commit failed: vaddr=0x%llx memsz=0x%llx "
+                          "dst=%p last_error=%lu",
+                          static_cast<unsigned long long>(seg.vaddr),
+                          static_cast<unsigned long long>(seg.memsz),
+                          static_cast<void*>(dst), GetLastError());
+            error = buf;
             commit_failed = true;
             break;
         }
@@ -191,9 +205,13 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
     // Protect segments now that relocations are done.
     for (const auto& seg : parsed.segments) {
         if (seg.type != 1) continue;
+        auto* start = base + (seg.vaddr - parsed.base_vaddr);
+        auto* page_start = reinterpret_cast<std::uint8_t*>(
+            page_down(reinterpret_cast<std::uint64_t>(start)));
         DWORD old = 0;
-        VirtualProtect(base + (seg.vaddr - parsed.base_vaddr),
-                       static_cast<SIZE_T>(page_up(seg.memsz)),
+        VirtualProtect(page_start,
+                       static_cast<SIZE_T>(page_up(static_cast<std::size_t>(start - page_start) +
+                                                   static_cast<std::size_t>(seg.memsz))),
                        protect_for(seg.flags), &old);
     }
     // Initializers (DT_INIT first, then init_array in order).
@@ -234,6 +252,82 @@ void win32_elf_unload(Win32ElfHandle* handle) {
     // unload only at process exit, matching the Linux launcher's usage.
     if (handle->base) VirtualFree(handle->base, 0, MEM_RELEASE);
     delete handle;
+}
+
+namespace {
+bool is_host_library(const std::string& name) {
+    static const char* kHost[] = {"libc.so", "libm.so", "libdl.so", "liblog.so",
+                                  "libandroid.so", "libEGL.so", "libGLESv2.so",
+                                  "libz.so", "libstdc++.so", "libc++.so"};
+    for (const char* h : kHost) {
+        if (name == h) return true;
+    }
+    return false;
+}
+std::string parent_dir(const std::string& path) {
+    auto pos = path.find_last_of("\\/");
+    return pos == std::string::npos ? std::string() : path.substr(0, pos + 1);
+}
+bool read_file_bytes(const std::string& path, std::vector<std::uint8_t>& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+} // namespace
+
+void* Win32ElfRegistry::find_export(const std::string& name) const {
+    for (const auto* h : handles) {
+        if (void* p = win32_elf_symbol(const_cast<Win32ElfHandle*>(h), name)) return p;
+    }
+    return nullptr;
+}
+
+Win32ElfHandle* Win32ElfRegistry::load(const std::string& path,
+                                       const SymbolResolver& host_resolver,
+                                       std::string& error) {
+    // Avoid loading the same file twice (libpairipcore.so is a
+    // dependency of several libraries).
+    for (std::size_t i = 0; i < loaded_paths.size(); ++i) {
+        if (loaded_paths[i] == path) return handles[i];
+    }
+    std::vector<std::uint8_t> bytes;
+    if (!read_file_bytes(path, bytes)) {
+        error = "cannot open file";
+        return nullptr;
+    }
+    auto parsed = parse_elf64(bytes);
+    if (!parsed.ok) {
+        error = parsed.error;
+        return nullptr;
+    }
+    // Load dependencies first, in DT_NEEDED order.
+    for (const auto& dep : parsed.needed) {
+        if (is_host_library(dep)) continue;
+        std::string dep_path = parent_dir(path) + dep;
+        if (!load(dep_path, host_resolver, error)) {
+            return nullptr;
+        }
+    }
+    SymbolResolver chained = [&](const std::string& name) -> void* {
+        if (void* p = find_export(name)) return p;
+        return host_resolver ? host_resolver(name) : nullptr;
+    };
+    Win32ElfHandle* handle = win32_elf_load(path, chained, error);
+    if (!handle) return nullptr;
+    handles.push_back(handle);
+    loaded_paths.push_back(path);
+    return handle;
+}
+
+void Win32ElfRegistry::unload_all() {
+    // Reverse order so dependents are unloaded before their
+    // dependencies (still process-exit only; see win32_elf_unload).
+    for (auto it = handles.rbegin(); it != handles.rend(); ++it) {
+        win32_elf_unload(*it);
+    }
+    handles.clear();
+    loaded_paths.clear();
 }
 
 } // namespace win32port

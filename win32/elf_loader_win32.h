@@ -11,6 +11,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace win32port {
 
@@ -31,5 +32,22 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
 void* win32_elf_symbol(Win32ElfHandle* handle, const std::string& name);
 void* win32_elf_base(Win32ElfHandle* handle);
 void win32_elf_unload(Win32ElfHandle* handle);
+
+// Registry that loads a library and its DT_NEEDED dependencies in
+// order. Dependencies that are host libraries (libc.so, libm.so,
+// libdl.so, liblog.so, libandroid.so, libEGL.so, libGLESv2.so,
+// libz.so) are not ELF-loaded; their symbols come from the host
+// resolver. All other dependencies are loaded from the same directory
+// as the requesting file, once, and their exports are searched before
+// the host resolver. This is the load order libminecraftpe.so needs
+// (see win32/zword-1.26.71.1-inventory.md).
+struct Win32ElfRegistry {
+    std::vector<Win32ElfHandle*> handles; // in load order
+    std::vector<std::string> loaded_paths; // parallel to handles
+    Win32ElfHandle* load(const std::string& path, const SymbolResolver& host_resolver,
+                         std::string& error);
+    void* find_export(const std::string& name) const;
+    void unload_all();
+};
 
 } // namespace win32port

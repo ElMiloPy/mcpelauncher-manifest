@@ -16,10 +16,20 @@ target_include_directories(win32-compat PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(WIN32)
     target_sources(win32-compat PRIVATE elf_loader_win32.cpp posix_shim_win32.cpp)
     target_link_libraries(win32-compat PRIVATE kernel32)
+    # MinGW-w64 POSIX variant needs libwinpthread-1.dll at runtime
+    # unless it is linked statically.
+    target_link_options(win32-compat PRIVATE -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
 endif()
 
 option(WIN32_PORT_TESTS "Build the ELF parser host test" OFF)
 if(WIN32_PORT_TESTS)
     add_executable(test_elf_parse tests/test_elf_parse.cpp)
     target_link_libraries(test_elf_parse PRIVATE win32-compat)
+    if(WIN32)
+        add_executable(test_win32_loader tests/test_win32_loader.cpp)
+        # winpthread must come after the objects; link it as a library
+        # item (not a link option) so CMake orders it correctly.
+        target_link_libraries(test_win32_loader PRIVATE win32-compat
+            -Wl,-Bstatic winpthread -Wl,-Bdynamic)
+    endif()
 endif()
