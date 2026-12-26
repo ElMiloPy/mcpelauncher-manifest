@@ -50,4 +50,12 @@ struct Win32ElfRegistry {
     void unload_all();
 };
 
+// Set by Win32ElfRegistry::load so host functions that need to walk
+// loaded images (dl_iterate_phdr) can find them.
+void set_active_registry(Win32ElfRegistry* registry);
+std::vector<Win32ElfHandle*> active_registry_handles();
+void* handle_phdr_array(Win32ElfHandle* handle);
+std::size_t handle_phdr_count(Win32ElfHandle* handle);
+void* handle_base(Win32ElfHandle* handle);
+
 } // namespace win32port

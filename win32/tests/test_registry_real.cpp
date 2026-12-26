@@ -34,7 +34,6 @@ int __cxa_atexit(void (*)(void*), void*, void* obj);
 void __cxa_finalize(void* dtor);
 }
 
-static std::set<std::string> unresolved;
 static int stub_call_count = 0;
 
 static int host_stub() {
@@ -60,43 +59,106 @@ static void* host_resolver(const std::string& name) {
         name == "__android_log_vprint" || name == "__android_log_assert") {
         return reinterpret_cast<void*>(&host_stub);
     }
-    if (unresolved.insert(name).second) {
-        std::printf("UNRESOLVED %s -> stub\n", name.c_str());
+    return nullptr; // registry falls back to guest exports, then a stub
+}
+
+// Fake JNI handlers (sysv_abi: guest code calls through the tables).
+static char fake_dummy_obj[64] = {1};
+static void* fake_jni_table[236];
+static void* fake_vm_table[8];
+static void* fake_env_holder[1];
+static void* fake_vm_holder[1];
+__attribute__((sysv_abi)) static void* fake_ptr() { return fake_dummy_obj; }
+__attribute__((sysv_abi)) static int fake_zero() { return 0; }
+__attribute__((sysv_abi)) static int fake_one() { return 1; }
+__attribute__((sysv_abi)) static int fake_version() { return 0x10004; }
+__attribute__((sysv_abi)) static int fake_getenv(void* /*vm*/, void** penv, int /*version*/) {
+    *penv = fake_env_holder;
+    return 0;
+}
+__attribute__((sysv_abi)) static void* fake_get_javavm() { return fake_vm_holder; }
+
+// Call JNI_OnLoad on a handle with the fake JavaVM/JNIEnv; returns
+// the JNI version it reported (0 if not found).
+static uintptr_t call_jni_on_load(win32port::Win32ElfHandle* handle) {
+    typedef uintptr_t (*JniOnLoadFn)(void*) __attribute__((sysv_abi));
+    auto fn = reinterpret_cast<JniOnLoadFn>(
+        win32port::win32_elf_symbol(handle, "JNI_OnLoad"));
+    if (!fn) {
+        std::printf("JNI_OnLoad not found\n");
+        return 0;
     }
-    return reinterpret_cast<void*>(&host_stub);
+    for (auto& e : fake_jni_table) e = reinterpret_cast<void*>(&fake_ptr);
+    fake_jni_table[4] = reinterpret_cast<void*>(&fake_version);   // GetVersion
+    fake_jni_table[15] = reinterpret_cast<void*>(&fake_zero);     // ExceptionOccurred
+    fake_jni_table[16] = reinterpret_cast<void*>(&fake_zero);     // ExceptionDescribe
+    fake_jni_table[17] = reinterpret_cast<void*>(&fake_zero);     // ExceptionClear
+    fake_jni_table[18] = reinterpret_cast<void*>(&fake_zero);     // FatalError
+    fake_jni_table[19] = reinterpret_cast<void*>(&fake_zero);     // PushLocalFrame
+    fake_jni_table[22] = reinterpret_cast<void*>(&fake_zero);     // DeleteGlobalRef
+    fake_jni_table[23] = reinterpret_cast<void*>(&fake_zero);     // DeleteLocalRef
+    fake_jni_table[24] = reinterpret_cast<void*>(&fake_one);      // IsSameObject
+    fake_jni_table[26] = reinterpret_cast<void*>(&fake_zero);     // EnsureLocalCapacity
+    fake_jni_table[37] = reinterpret_cast<void*>(&fake_one);      // CallBooleanMethod
+    fake_jni_table[38] = reinterpret_cast<void*>(&fake_one);      // CallBooleanMethodV
+    fake_jni_table[39] = reinterpret_cast<void*>(&fake_one);      // CallBooleanMethodA
+    fake_jni_table[215] = reinterpret_cast<void*>(&fake_zero);    // RegisterNatives
+    fake_jni_table[216] = reinterpret_cast<void*>(&fake_zero);    // UnregisterNatives
+    fake_jni_table[217] = reinterpret_cast<void*>(&fake_zero);    // MonitorEnter
+    fake_jni_table[218] = reinterpret_cast<void*>(&fake_zero);    // MonitorExit
+    fake_jni_table[219] = reinterpret_cast<void*>(&fake_get_javavm); // GetJavaVM
+    fake_jni_table[164] = reinterpret_cast<void*>(&fake_zero);    // GetStringLength
+    fake_jni_table[168] = reinterpret_cast<void*>(&fake_zero);    // GetStringUTFLength
+    fake_jni_table[171] = reinterpret_cast<void*>(&fake_zero);    // GetArrayLength
+    fake_jni_table[228] = reinterpret_cast<void*>(&fake_zero);    // ExceptionCheck
+    fake_jni_table[230] = reinterpret_cast<void*>(&fake_zero);    // GetDirectBufferCapacity
+    fake_jni_table[232] = reinterpret_cast<void*>(&fake_one);     // GetObjectRefType
+    fake_jni_table[234] = reinterpret_cast<void*>(&fake_zero);    // IsVirtualThread
+    fake_jni_table[235] = reinterpret_cast<void*>(&fake_zero);    // GetStringUTFLengthAsLong
+    for (auto& e : fake_vm_table) e = reinterpret_cast<void*>(&fake_zero);
+    fake_vm_table[4] = reinterpret_cast<void*>(&fake_getenv);     // AttachCurrentThread
+    fake_vm_table[6] = reinterpret_cast<void*>(&fake_getenv);     // GetEnv
+    fake_vm_table[7] = reinterpret_cast<void*>(&fake_getenv);     // AttachCurrentThreadAsDaemon
+    fake_env_holder[0] = fake_jni_table;
+    fake_vm_holder[0] = fake_vm_table;
+    std::printf("calling JNI_OnLoad with fake JavaVM/JNIEnv...\n");
+    uintptr_t version = fn(fake_vm_holder);
+    std::printf("JNI_OnLoad returned 0x%llx (stub calls: %d)\n",
+                static_cast<unsigned long long>(version), stub_call_count);
+    return version;
 }
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: test_registry_real <path-to-.so> [--call-jni-on-load]\n");
+        std::printf("usage: test_registry_real <path-to-.so> [--call-jni-on-load] [--pairip-jni]\n");
         return 2;
     }
-    bool call_jni = argc > 2 && std::string(argv[2]) == "--call-jni-on-load";
+    bool call_jni = false, pairip_jni = false;
+    for (int i = 2; i < argc; ++i) {
+        if (std::string(argv[i]) == "--call-jni-on-load") call_jni = true;
+        if (std::string(argv[i]) == "--pairip-jni") pairip_jni = true;
+    }
     win32port::Win32ElfRegistry registry;
     std::string error;
+    if (pairip_jni) {
+        auto slash = std::string(argv[1]).find_last_of("\\/");
+        std::string pairip_path = std::string(argv[1]).substr(0, slash + 1) + "libpairipcore.so";
+        auto* pairip = registry.load(pairip_path, &host_resolver, error);
+        if (!pairip) {
+            std::printf("PAIRIP LOAD FAILED: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("pairipcore JNI_OnLoad -> 0x%llx\n",
+                    static_cast<unsigned long long>(call_jni_on_load(pairip)));
+    }
     auto* handle = registry.load(argv[1], &host_resolver, error);
     if (!handle) {
         std::printf("LOAD FAILED: %s\n", error.c_str());
-        std::printf("unresolved: %zu, stub calls: %d\n", unresolved.size(), stub_call_count);
+        std::printf("stub calls: %d\n", stub_call_count);
         return 1;
     }
-    std::printf("LOADED %s (%zu handles, %zu unresolved symbols)\n", argv[1],
-                registry.handles.size(), unresolved.size());
-    for (const auto& n : unresolved) std::printf("  missing: %s\n", n.c_str());
-    if (call_jni) {
-        typedef uintptr_t (*JniOnLoadFn)(void*) __attribute__((sysv_abi));
-        auto fn = reinterpret_cast<JniOnLoadFn>(
-            win32port::win32_elf_symbol(handle, "JNI_OnLoad"));
-        if (!fn) {
-            std::printf("JNI_OnLoad not found\n");
-            return 1;
-        }
-        std::printf("calling JNI_OnLoad with null JNIEnv (expected to fail "
-                    "until fake-JNI is wired up)...\n");
-        uintptr_t version = fn(nullptr);
-        std::printf("JNI_OnLoad returned 0x%llx (stub calls: %d)\n",
-                    static_cast<unsigned long long>(version), stub_call_count);
-    }
+    std::printf("LOADED %s (%zu handles)\n", argv[1], registry.handles.size());
+    if (call_jni) call_jni_on_load(handle);
     registry.unload_all();
     std::printf("UNLOADED cleanly\n");
     return 0;

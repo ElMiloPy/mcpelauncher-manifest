@@ -15,6 +15,10 @@ target_include_directories(win32-compat PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(WIN32)
     target_sources(win32-compat PRIVATE elf_loader_win32.cpp posix_shim_win32.cpp host_wrappers_win32.cpp)
+    # sysv_abi wrappers that call guest callbacks otherwise generate
+    # SEH/LSDA info MinGW's assembler rejects.
+    set_source_files_properties(host_wrappers_win32.cpp PROPERTIES
+        COMPILE_OPTIONS -fno-exceptions)
     target_link_libraries(win32-compat PRIVATE kernel32 ws2_32)
     # zlib built for MinGW (scripts/build-zlib-mingw.sh); guest libraries
     # import inflate/deflate from libz.so.
@@ -37,5 +41,7 @@ if(WIN32_PORT_TESTS)
         add_executable(test_registry_real tests/test_registry_real.cpp)
         target_link_libraries(test_registry_real PRIVATE win32-compat
             -Wl,-Bstatic winpthread -Wl,-Bdynamic)
+        # libminecraftpe's JNI_OnLoad uses a multi-MB stack frame.
+        target_link_options(test_registry_real PRIVATE -Wl,--stack,67108864)
     endif()
 endif()

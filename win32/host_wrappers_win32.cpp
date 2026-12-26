@@ -1,4 +1,5 @@
 #include "host_wrappers_win32.h"
+#include "elf_loader_win32.h"
 #include "posix_shim_win32.h"
 
 #include <cstdint>
@@ -102,6 +103,7 @@ __attribute__((sysv_abi)) int w_remove(const char* p) { return std::remove(p); }
 __attribute__((sysv_abi)) int w_rename(const char* o, const char* n) { return std::rename(o, n); }
 __attribute__((sysv_abi)) void w_abort() { std::abort(); }
 __attribute__((sysv_abi)) void w_exit(int code) { std::exit(code); }
+__attribute__((sysv_abi)) void w__exit(int code) { _exit(code); }
 __attribute__((sysv_abi)) char* w_getenv(const char* name) { return std::getenv(name); }
 __attribute__((sysv_abi)) std::time_t w_time(std::time_t* t) { return std::time(t); }
 __attribute__((sysv_abi)) std::clock_t w_clock() { return std::clock(); }
@@ -141,8 +143,6 @@ __attribute__((sysv_abi)) int w_chmod(const char* p, int mode) { return chmod(p,
 __attribute__((sysv_abi)) int w_stat(const char* p, void* buf) { return stat(p, static_cast<struct stat*>(buf)); }
 __attribute__((sysv_abi)) int w_fstat(int fd, void* buf) { return fstat(fd, static_cast<struct stat*>(buf)); }
 __attribute__((sysv_abi)) void* w_mmap(void* addr, std::size_t len, int prot, int flags, int fd, long off) {
-    std::fprintf(stderr, "[w_mmap] addr=%p len=0x%zx prot=%d flags=%d fd=%d off=%ld\n",
-                 addr, len, prot, flags, fd, off);
     (void)fd; (void)off;
     return win32_mmap(addr, len, prot, flags);
 }
@@ -160,6 +160,10 @@ __attribute__((sysv_abi)) int w_pthread_join(void* thread, void** ret) {
     return pthread_join(static_cast<pthread_t>(reinterpret_cast<std::uintptr_t>(thread)), ret);
 }
 __attribute__((sysv_abi)) void* w_pthread_self() { return reinterpret_cast<void*>(static_cast<std::uintptr_t>(pthread_self())); }
+__attribute__((sysv_abi)) int w_sigaction(int signum, const void* act, void* oact) {
+    (void)signum; (void)act; (void)oact;
+    return 0;
+}
 __attribute__((sysv_abi)) int w_pthread_equal(void* a, void* b) {
     return pthread_equal(static_cast<pthread_t>(reinterpret_cast<std::uintptr_t>(a)), static_cast<pthread_t>(reinterpret_cast<std::uintptr_t>(b)));
 }
@@ -175,7 +179,7 @@ __attribute__((sysv_abi)) void* w_pthread_getspecific(void* key) {
     return pthread_getspecific(static_cast<pthread_key_t>(reinterpret_cast<std::uintptr_t>(key)));
 }
 __attribute__((sysv_abi)) int w_pthread_key_create(void** key, void (*dtor)(void*)) {
-    return pthread_key_create(reinterpret_cast<pthread_key_t*>(*key), dtor);
+    return pthread_key_create(reinterpret_cast<pthread_key_t*>(key), dtor);
 }
 __attribute__((sysv_abi)) int w_pthread_key_delete(void* key) {
     return pthread_key_delete(static_cast<pthread_key_t>(reinterpret_cast<std::uintptr_t>(key)));
@@ -411,8 +415,36 @@ __attribute__((sysv_abi)) void* w_cxa_begin_catch(void* e) { return __cxa_begin_
 __attribute__((sysv_abi)) void w_cxa_end_catch() { __cxa_end_catch(); }
 __attribute__((sysv_abi)) void w_cxa_rethrow() { __cxa_rethrow(); }
 __attribute__((sysv_abi)) void* w_cxa_get_exception_ptr(void* e) { return __cxa_get_exception_ptr(e); }
+// MinGW's libstdc++ does not provide __cxa_thread_atexit_impl
+// (the weak symbol is null), so implement it with a pthread_key
+// destructor holding a per-thread list of callbacks.
+struct ThreadAtexitEntry {
+    void (*fn)(void*);
+    void* arg;
+    ThreadAtexitEntry* next;
+};
+static pthread_key_t g_thread_atexit_key;
+static pthread_once_t g_thread_atexit_once = PTHREAD_ONCE_INIT;
+static void thread_atexit_dtor(void* p) {
+    auto* list = static_cast<ThreadAtexitEntry*>(p);
+    while (list) {
+        auto* next = list->next;
+        list->fn(list->arg);
+        delete list;
+        list = next;
+    }
+}
+static void make_thread_atexit_key() {
+    pthread_key_create(&g_thread_atexit_key, thread_atexit_dtor);
+}
 __attribute__((sysv_abi)) void w_cxa_thread_atexit_impl(void (*fn)(void*), void* arg, void* dso) {
-    __cxa_thread_atexit_impl(fn, arg, dso);
+    (void)dso;
+    pthread_once(&g_thread_atexit_once, make_thread_atexit_key);
+    auto* entry = new ThreadAtexitEntry{fn, arg, static_cast<ThreadAtexitEntry*>(pthread_getspecific(g_thread_atexit_key))};
+    pthread_setspecific(g_thread_atexit_key, entry);
+}
+__attribute__((sysv_abi)) void w_cxa_thread_atexit(void (*fn)(void*), void* arg, void* dso) {
+    w_cxa_thread_atexit_impl(fn, arg, dso);
 }
 __attribute__((sysv_abi)) int w_gxx_personality_v0(int version, unsigned long actions, void* state,
                                                     void* context, void* this_ex) {
@@ -484,6 +516,28 @@ __attribute__((sysv_abi)) void w_openlog(const char* ident, int option, int faci
 __attribute__((sysv_abi)) void w_closelog() {}
 __attribute__((sysv_abi)) int w_syslog(int priority, const char* fmt, ...) { (void)priority; (void)fmt; return 0; }
 
+// dl_iterate_phdr: walk every image the registry has loaded. The
+// callback signature is int (*)(struct dl_phdr_info*, size_t).
+struct DlPhdrInfo {
+    void* dlpi_addr;
+    void* dlpi_phdr;
+    unsigned long dlpi_phnum;
+    const char* dlpi_name;
+    void* dlpi_phdr_addr;
+};
+__attribute__((sysv_abi, noinline)) int w_dl_iterate_phdr(int (*cb)(void*, std::size_t), std::size_t data) noexcept {
+    for (auto* h : win32port::active_registry_handles()) {
+        DlPhdrInfo info;
+        info.dlpi_addr = win32port::handle_base(h);
+        info.dlpi_phdr = win32port::handle_phdr_array(h);
+        info.dlpi_phnum = static_cast<unsigned long>(win32port::handle_phdr_count(h));
+        info.dlpi_name = "";
+        info.dlpi_phdr_addr = info.dlpi_phdr;
+        if (cb(&info, data) != 0) return 0;
+    }
+    return 0;
+}
+
 // Emulated TLS, as in the test harness: one block per control pointer.
 __attribute__((sysv_abi)) void* w_emutls_get_address(void* control) {
     static std::map<void*, void*> blocks;
@@ -540,6 +594,7 @@ void* host_symbol(const std::string& name) {
         {"rename", reinterpret_cast<void*>(&w_rename)},
         {"abort", reinterpret_cast<void*>(&w_abort)},
         {"exit", reinterpret_cast<void*>(&w_exit)},
+        {"_exit", reinterpret_cast<void*>(&w__exit)},
         {"getenv", reinterpret_cast<void*>(&w_getenv)},
         {"time", reinterpret_cast<void*>(&w_time)},
         {"clock", reinterpret_cast<void*>(&w_clock)},
@@ -580,6 +635,7 @@ void* host_symbol(const std::string& name) {
         {"pthread_create", reinterpret_cast<void*>(&w_pthread_create)},
         {"pthread_join", reinterpret_cast<void*>(&w_pthread_join)},
         {"pthread_self", reinterpret_cast<void*>(&w_pthread_self)},
+        {"sigaction", reinterpret_cast<void*>(&w_sigaction)},
         {"pthread_equal", reinterpret_cast<void*>(&w_pthread_equal)},
         {"pthread_detach", reinterpret_cast<void*>(&w_pthread_detach)},
         {"pthread_exit", reinterpret_cast<void*>(&w_pthread_exit)},
@@ -677,6 +733,7 @@ void* host_symbol(const std::string& name) {
         {"__cxa_rethrow", reinterpret_cast<void*>(&w_cxa_rethrow)},
         {"__cxa_get_exception_ptr", reinterpret_cast<void*>(&w_cxa_get_exception_ptr)},
         {"__cxa_thread_atexit_impl", reinterpret_cast<void*>(&w_cxa_thread_atexit_impl)},
+        {"__cxa_thread_atexit", reinterpret_cast<void*>(&w_cxa_thread_atexit)},
         {"__gxx_personality_v0", reinterpret_cast<void*>(&w_gxx_personality_v0)},
         {"iswalpha_l", reinterpret_cast<void*>(&w_iswalpha_l)},
         {"iswblank_l", reinterpret_cast<void*>(&w_iswblank_l)},
@@ -720,6 +777,7 @@ void* host_symbol(const std::string& name) {
         {"openlog", reinterpret_cast<void*>(&w_openlog)},
         {"closelog", reinterpret_cast<void*>(&w_closelog)},
         {"syslog", reinterpret_cast<void*>(&w_syslog)},
+        {"dl_iterate_phdr", reinterpret_cast<void*>(&w_dl_iterate_phdr)},
     };
     for (const auto& entry : table) {
         if (name == entry.first) return entry.second;

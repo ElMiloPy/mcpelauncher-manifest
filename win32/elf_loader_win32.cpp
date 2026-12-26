@@ -9,6 +9,12 @@
 #include <vector>
 
 namespace win32port {
+
+// No-op fallback for symbols neither the host nor any loaded guest
+// library provides. Returning 0 is safe for most queries; callers
+// that need a real implementation are logged as UNRESOLVED.
+int host_stub() { return 0; }
+
 namespace {
 
 using InitFn = void (*)(int argc, char** argv, char** envp);
@@ -48,11 +54,68 @@ DWORD protect_for(std::uint32_t flags) {
 
 } // namespace
 
+struct Elf64Phdr {
+    std::uint32_t p_type;
+    std::uint32_t p_flags;
+    std::uint64_t p_offset;
+    std::uint64_t p_vaddr;
+    std::uint64_t p_paddr;
+    std::uint64_t p_filesz;
+    std::uint64_t p_memsz;
+    std::uint64_t p_align;
+};
+
 struct Win32ElfHandleImpl {
     void* base = nullptr; // load bias (address of base_vaddr)
     ElfParseResult parsed;
     std::size_t image_size = 0;
+    std::vector<Elf64Phdr> phdrs; // for dl_iterate_phdr
+    bool initialized = false;
 };
+
+static bool g_defer_init = false;
+
+static void run_initializers(Win32ElfHandleImpl* handle) {
+    if (handle->initialized) return;
+    handle->initialized = true;
+    auto* base = static_cast<std::uint8_t*>(handle->base);
+    auto& parsed = handle->parsed;
+    char* argv[] = {const_cast<char*>("mcpelauncher-win"), nullptr};
+    char* envp[] = {nullptr};
+    if (parsed.init != 0) {
+        std::fprintf(stderr, "[win32-elf] calling DT_INIT at %p\n",
+                     static_cast<void*>(base + (parsed.init - parsed.base_vaddr)));
+        reinterpret_cast<InitFn>(base + (parsed.init - parsed.base_vaddr))(1, argv, envp);
+        std::fprintf(stderr, "[win32-elf] DT_INIT returned\n");
+    }
+    for (std::uint64_t i = 0; i < parsed.init_array_count; ++i) {
+        auto* slot = reinterpret_cast<void**>(base + (parsed.init_array - parsed.base_vaddr)) + i;
+        std::fprintf(stderr, "[win32-elf] init_array[%llu] = %p\n",
+                     static_cast<unsigned long long>(i), *slot);
+        reinterpret_cast<InitFn>(*slot)(1, argv, envp);
+    }
+    std::fprintf(stderr, "[win32-elf] initializers done\n");
+}
+
+static Win32ElfRegistry* g_active_registry = nullptr;
+
+void set_active_registry(Win32ElfRegistry* registry) {
+    g_active_registry = registry;
+}
+
+std::vector<Win32ElfHandle*> active_registry_handles() {
+    return g_active_registry ? g_active_registry->handles : std::vector<Win32ElfHandle*>();
+}
+
+void* handle_phdr_array(Win32ElfHandle* handle) {
+    return handle ? static_cast<void*>(handle->phdrs.data()) : nullptr;
+}
+std::size_t handle_phdr_count(Win32ElfHandle* handle) {
+    return handle ? handle->phdrs.size() : 0;
+}
+void* handle_base(Win32ElfHandle* handle) {
+    return handle ? handle->base : nullptr;
+}
 
 Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& resolver,
                                std::string& error) {
@@ -82,6 +145,10 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
     handle->parsed = parsed;
     handle->image_size = static_cast<std::size_t>(span);
     handle->base = reserve;
+    for (const auto& seg : parsed.segments) {
+        handle->phdrs.push_back(Elf64Phdr{seg.type, seg.flags, seg.offset, seg.vaddr,
+                                          seg.vaddr, seg.filesz, seg.memsz, seg.align});
+    }
 
     auto* base = static_cast<std::uint8_t*>(reserve);
     auto bias = [&]() -> std::int64_t {
@@ -217,32 +284,12 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
                                                    static_cast<std::size_t>(seg.memsz))),
                        protect_for(seg.flags), &old);
     }
-    // Initializers (DT_INIT first, then init_array in order).
-    std::fprintf(stderr, "[win32-elf] %s: relocations done, init=%llx init_array=%llx (%llu entries)\n",
-                 path.c_str(), static_cast<unsigned long long>(parsed.init),
+    std::fprintf(stderr, "[win32-elf] %s: relocations done, base=%p init=%llx init_array=%llx (%llu entries)\n",
+                 path.c_str(), static_cast<void*>(base),
+                 static_cast<unsigned long long>(parsed.init),
                  static_cast<unsigned long long>(parsed.init_array),
                  static_cast<unsigned long long>(parsed.init_array_count));
-    {
-        char* argv[] = {const_cast<char*>("mcpelauncher-win"), nullptr};
-        char* envp[] = {nullptr};
-        if (parsed.init != 0) {
-            std::fprintf(stderr, "[win32-elf] %s: calling DT_INIT at %p\n", path.c_str(),
-                         static_cast<void*>(base + (parsed.init - parsed.base_vaddr)));
-            auto fn = reinterpret_cast<InitFn>(base + (parsed.init - parsed.base_vaddr));
-            fn(1, argv, envp);
-            std::fprintf(stderr, "[win32-elf] %s: DT_INIT returned\n", path.c_str());
-        }
-        for (std::uint64_t i = 0; i < parsed.init_array_count; ++i) {
-            auto* slot = reinterpret_cast<void**>(base + (parsed.init_array - parsed.base_vaddr)) + i;
-            std::fprintf(stderr, "[win32-elf] init_array[%llu] = %p (base=%p, vaddr=0x%llx)\n",
-                         static_cast<unsigned long long>(i), *slot,
-                         static_cast<void*>(base),
-                         static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(*slot) -
-                             reinterpret_cast<std::uintptr_t>(base) + parsed.base_vaddr));
-            reinterpret_cast<InitFn>(*slot)(1, argv, envp);
-        }
-    }
-    std::fprintf(stderr, "[win32-elf] %s: initializers done\n", path.c_str());
+    if (!g_defer_init) run_initializers(handle);
     return handle;
 
 fail:
@@ -285,7 +332,11 @@ bool is_host_library(const std::string& name) {
                                   // Multiplayer helper whose DT_INIT
                                   // trampoline does not run under Wine
                                   // yet; the game can load without it.
-                                  "libPlayFabMultiplayer.so"};
+                                  "libPlayFabMultiplayer.so",
+                                  // Metrics SDK whose DT_INIT is a
+                                  // PairIP-obfuscated trampoline; the
+                                  // game can load without it.
+                                  "libmaesdk.so"};
     for (const char* h : kHost) {
         if (name == h) return true;
     }
@@ -313,6 +364,9 @@ void* Win32ElfRegistry::find_export(const std::string& name) const {
 Win32ElfHandle* Win32ElfRegistry::load(const std::string& path,
                                        const SymbolResolver& host_resolver,
                                        std::string& error) {
+    set_active_registry(this);
+    bool outermost = !g_defer_init;
+    if (outermost) g_defer_init = true; // defer initializers for the whole tree
     // Avoid loading the same file twice (libpairipcore.so is a
     // dependency of several libraries).
     for (std::size_t i = 0; i < loaded_paths.size(); ++i) {
@@ -337,13 +391,34 @@ Win32ElfHandle* Win32ElfRegistry::load(const std::string& path,
         }
     }
     SymbolResolver chained = [&](const std::string& name) -> void* {
+        // Host symbols first: a guest library may export a libc-ish
+        // name (e.g. libc++_shared's __emutls_get_address) whose
+        // implementation needs TLS setup the host provides instead.
+        // Then already-loaded guest exports, then a no-op stub.
+        if (host_resolver) {
+            if (void* p = host_resolver(name)) return p;
+        }
         if (void* p = find_export(name)) return p;
-        return host_resolver ? host_resolver(name) : nullptr;
+        std::fprintf(stderr, "UNRESOLVED %s -> stub\n", name.c_str());
+        return reinterpret_cast<void*>(&win32port::host_stub);
     };
     Win32ElfHandle* handle = win32_elf_load(path, chained, error);
-    if (!handle) return nullptr;
+    if (!handle) {
+        if (outermost) g_defer_init = false;
+        return nullptr;
+    }
     handles.push_back(handle);
     loaded_paths.push_back(path);
+    if (outermost) {
+        // All images are mapped now; run initializers in dependency
+        // order (handles are in load order). This is what lets
+        // libpairipcore find and decrypt libminecraftpe via
+        // dl_iterate_phdr.
+        g_defer_init = false;
+        for (auto* h : handles) {
+            run_initializers(static_cast<Win32ElfHandleImpl*>(h));
+        }
+    }
     return handle;
 }
 
