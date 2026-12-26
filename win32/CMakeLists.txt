@@ -1,0 +1,25 @@
+# Windows-port compatibility library.
+#
+# When included from the top-level build, `win32-compat` provides:
+#   * elf_parse (all platforms; the parser is platform-independent)
+#   * elf_loader_win32 + posix_shim_win32 (Windows only)
+# This file is also a standalone project so the parser test can be built
+# and run on the Linux build host without the rest of the launcher:
+#   cmake -S win32 -B /tmp/win32-tests -DWIN32_PORT_TESTS=ON
+#   cmake --build /tmp/win32-tests && /tmp/win32-tests/test_elf_parse
+cmake_minimum_required(VERSION 3.13)
+project(win32-compat LANGUAGES C CXX)
+
+add_library(win32-compat STATIC elf_parse.cpp)
+target_include_directories(win32-compat PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(WIN32)
+    target_sources(win32-compat PRIVATE elf_loader_win32.cpp posix_shim_win32.cpp)
+    target_link_libraries(win32-compat PRIVATE kernel32)
+endif()
+
+option(WIN32_PORT_TESTS "Build the ELF parser host test" OFF)
+if(WIN32_PORT_TESTS)
+    add_executable(test_elf_parse tests/test_elf_parse.cpp)
+    target_link_libraries(test_elf_parse PRIVATE win32-compat)
+endif()

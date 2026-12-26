@@ -4,3 +4,8 @@ cmake-build-debug-clang
 cmake-build-release
 cmake-build-release-clang
 .idea
+build-win64/
+mingw-root/
+*.exe
+*.dll
+*.lib

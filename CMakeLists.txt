@@ -20,7 +20,7 @@ set(IS_ARMHF_BUILD FALSE)
 if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm" OR ${CMAKE_SYSTEM_PROCESSOR} MATCHES "aarch64")
     set(IS_ARM_BUILD TRUE)
     set(IS_ARMHF_BUILD TRUE)
-elseif(BUILD_X86)
+elseif(BUILD_X86 AND NOT WIN32)
     set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
@@ -54,11 +54,24 @@ endfunction()
 git_commit_hash(${CMAKE_SOURCE_DIR} MANIFEST_GIT_COMMIT_HASH)
 
 option(BUILD_CLIENT "Enables building of the client launcher." ON)
-option(BUILD_UI "Enables building of the client ui requires qt." ON)
+# The Qt UI lives in a separate repository and is not built here; on
+# Windows the Xbox Live login uses the CLI (browser) flow instead.
+if(WIN32)
+    set(BUILD_UI_DEFAULT OFF)
+else()
+    set(BUILD_UI_DEFAULT ON)
+endif()
+option(BUILD_UI "Enables building of the client ui requires qt." ${BUILD_UI_DEFAULT})
 option(BUILD_TESTING "Build tests for cll-telemetry (requires GTest)" OFF)
 
 if (APPLE)
     set(NATIVES_PATH_DIR "${CMAKE_SOURCE_DIR}/mcpelauncher-mac-bin")
+    set(NATIVES_PATH_LIB_DIR "${NATIVES_PATH_DIR}/lib")
+elseif (WIN32)
+    # ANGLE (libEGL.dll / libGLESv2.dll) + SDL3 live here; see
+    # mcpelauncher-win-bin/README.md. No prebuilt Windows natives ship
+    # with this fork yet.
+    set(NATIVES_PATH_DIR "${CMAKE_SOURCE_DIR}/mcpelauncher-win-bin")
     set(NATIVES_PATH_LIB_DIR "${NATIVES_PATH_DIR}/lib")
 else()
     set(NATIVES_PATH_DIR "${CMAKE_SOURCE_DIR}/mcpelauncher-linux-bin")
@@ -71,7 +84,9 @@ if (ENABLE_DEV_PATHS)
 endif()
 
 option(USE_OWN_CURL "Builds CURL as an ExternalProject dependency" ON)
-if (USE_OWN_CURL)
+# The host-libs Windows stage builds no network code, and curl's
+# ExternalProject would require a Windows OpenSSL sysroot.
+if (USE_OWN_CURL AND NOT (WIN32 AND WINDOWS_PORT_STAGE STREQUAL "host-libs"))
     include(ext/curl.cmake)
 endif()
 
@@ -119,6 +134,35 @@ endif()
 if (APPLE)
     add_subdirectory(osx-elf-header)
     add_subdirectory(epoll-shim)
+endif()
+
+# Windows port, stage "host-libs": build only the platform-independent
+# libraries plus the new win32 ELF loader and SDL3 game window. The full
+# client still needs the Bionic linker replacement and a libc-shim Win32
+# backend (see WINDOWS.md); configure with
+#   -DCMAKE_TOOLCHAIN_FILE=cmake/windows-toolchain.cmake
+#   -DWINDOWS_PORT_STAGE=host-libs
+# to build this stage instead of failing on those blockers.
+option(WINDOWS_PORT_STAGE "Windows port stage: (empty)=full, host-libs=portable libs only" "")
+if(WIN32 AND WINDOWS_PORT_STAGE STREQUAL "host-libs")
+    add_subdirectory(win32)
+    add_subdirectory(logger)
+    add_subdirectory(base64)
+    add_subdirectory(file-util)
+    add_subdirectory(properties-parser)
+    add_subdirectory(arg-parser)
+    add_subdirectory(game-window)
+    add_subdirectory(axml-parser)
+    add_subdirectory(mcpelauncher-apkinfo)
+    return()
+endif()
+if(WIN32)
+    add_subdirectory(win32)
+    message(WARNING
+        "Windows full build is not yet possible: mcpelauncher-linker is "
+        "Android's Bionic linker (Linux-only) and libc-shim has no Win32 "
+        "backend. Use -DWINDOWS_PORT_STAGE=host-libs for the portable "
+        "stage, or see WINDOWS.md for the remaining work.")
 endif()
 
 if (BUILD_CLIENT)
