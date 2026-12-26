@@ -306,6 +306,30 @@ void* win32_elf_symbol(Win32ElfHandle* handle, const std::string& name) {
            (sym->value - handle->parsed.base_vaddr);
 }
 
+bool win32_elf_patch_symbol(Win32ElfHandle* handle, const std::string& name,
+                            void* replacement, void** original) {
+    if (!handle) return false;
+    auto* base = static_cast<std::uint8_t*>(handle->base);
+    bool patched = false;
+    auto patch = [&](const ElfReloc& rel) {
+        if (rel.sym() >= handle->parsed.dynsyms.size()) return;
+        if (handle->parsed.dynsyms[rel.sym()].name != name) return;
+        if (rel.type() != kR_X86_64_GlobDat && rel.type() != kR_X86_64_JumpSlot &&
+            rel.type() != kR_X86_64_64) return;
+        auto* slot = reinterpret_cast<void**>(base + (rel.offset - handle->parsed.base_vaddr));
+        auto* page = reinterpret_cast<std::uint8_t*>(page_down(reinterpret_cast<std::uint64_t>(slot)));
+        DWORD old_protect = 0;
+        VirtualProtect(page, 0x1000, PAGE_READWRITE, &old_protect);
+        if (!patched && original) *original = *slot;
+        *slot = replacement;
+        VirtualProtect(page, 0x1000, old_protect, &old_protect);
+        patched = true;
+    };
+    for (const auto& rel : handle->parsed.relas) patch(rel);
+    for (const auto& rel : handle->parsed.rels) patch(rel);
+    return patched;
+}
+
 void* win32_elf_base(Win32ElfHandle* handle) { return handle ? handle->base : nullptr; }
 
 std::size_t win32_elf_image_size(Win32ElfHandle* handle) {

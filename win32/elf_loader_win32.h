@@ -30,6 +30,11 @@ using Win32ElfHandle = Win32ElfHandleImpl;
 Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& resolver,
                                std::string& error);
 void* win32_elf_symbol(Win32ElfHandle* handle, const std::string& name);
+// Patch every GOT/JUMP_SLOT/64 relocation slot for `name` to point at
+// `replacement`, saving the first original value in *original.
+// Returns true if at least one slot was patched.
+bool win32_elf_patch_symbol(Win32ElfHandle* handle, const std::string& name,
+                            void* replacement, void** original);
 void* win32_elf_base(Win32ElfHandle* handle);
 std::size_t win32_elf_image_size(Win32ElfHandle* handle);
 void win32_elf_unload(Win32ElfHandle* handle);

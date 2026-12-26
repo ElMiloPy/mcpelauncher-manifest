@@ -12,6 +12,13 @@ if (APPLE)
         "-DCURL_CA_PATH=none")
 endif()
 
+if (WIN32)
+    list(APPEND CURL_EXT_EXTRA_OPTIONS
+        "-DCURL_USE_OPENSSL=ON"
+        "-DCURL_USE_SCHANNEL=OFF"
+        "-DHAVE_IOCTLSOCKET_FIONBIO=1")
+endif()
+
 find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
 if (DEFINED OPENSSL_ROOT_DIR)
     list(APPEND CURL_EXT_EXTRA_OPTIONS "-DOPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}")
@@ -44,8 +51,11 @@ add_library(curl STATIC IMPORTED)
 add_dependencies(curl curl_ext)
 set_property(TARGET curl PROPERTY IMPORTED_LOCATION ${CMAKE_BINARY_DIR}/ext/curl/lib/libcurl.a)
 set_property(TARGET curl PROPERTY INTERFACE_INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/ext/curl/include/)
+set_property(TARGET curl PROPERTY INTERFACE_COMPILE_DEFINITIONS CURL_STATICLIB)
 if (APPLE)
     set_property(TARGET curl PROPERTY INTERFACE_LINK_LIBRARIES "OpenSSL::SSL;OpenSSL::Crypto;-framework SystemConfiguration;-framework Security;-framework CoreFoundation")
+elseif(WIN32)
+    set_property(TARGET curl PROPERTY INTERFACE_LINK_LIBRARIES OpenSSL::SSL OpenSSL::Crypto bcrypt ws2_32 crypt32)
 else()
     set_property(TARGET curl PROPERTY INTERFACE_LINK_LIBRARIES OpenSSL::SSL OpenSSL::Crypto)
 endif()

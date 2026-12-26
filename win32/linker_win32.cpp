@@ -56,6 +56,17 @@ void* dlopen(const char* filename, int flags) {
     return handle;
 }
 
+void* dlopen_ext(const char* filename, int flags, const void* extinfo) {
+    (void)extinfo;
+    return dlopen(filename, flags);
+}
+
+int dladdr(const void* /*addr*/, Dl_info* /*info*/) {
+    // Not implemented on Windows; callers fall back to the
+    // symbol-name hook path.
+    return 0;
+}
+
 void* dlsym(void* handle, const char* symbol) {
     return win32port::win32_elf_symbol(static_cast<win32port::Win32ElfHandle*>(handle), symbol);
 }

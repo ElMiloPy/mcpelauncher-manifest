@@ -24,9 +24,14 @@ if(WIN32)
     target_link_libraries(win32-compat PRIVATE kernel32 ws2_32)
     # zlib built for MinGW (scripts/build-zlib-mingw.sh); guest libraries
     # import inflate/deflate from libz.so.
-    if(DEFINED ENV{MINGW_ZLIB_ROOT} AND EXISTS "$ENV{MINGW_ZLIB_ROOT}/lib/libz.a")
-        target_include_directories(win32-compat PRIVATE "$ENV{MINGW_ZLIB_ROOT}/include")
-        target_link_libraries(win32-compat PRIVATE "$ENV{MINGW_ZLIB_ROOT}/lib/libz.a")
+    if(DEFINED MINGW_ZLIB_ROOT AND EXISTS "${MINGW_ZLIB_ROOT}/lib/libz.a")
+        set(_zlib_root "${MINGW_ZLIB_ROOT}")
+    elseif(DEFINED ENV{MINGW_ZLIB_ROOT} AND EXISTS "$ENV{MINGW_ZLIB_ROOT}/lib/libz.a")
+        set(_zlib_root "$ENV{MINGW_ZLIB_ROOT}")
+    endif()
+    if(DEFINED _zlib_root)
+        target_include_directories(win32-compat PRIVATE "${_zlib_root}/include")
+        target_link_libraries(win32-compat PRIVATE "${_zlib_root}/lib/libz.a")
     endif()
 endif()
 

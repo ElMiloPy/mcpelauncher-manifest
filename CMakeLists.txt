@@ -158,11 +158,11 @@ if(WIN32 AND WINDOWS_PORT_STAGE STREQUAL "host-libs")
 endif()
 if(WIN32)
     add_subdirectory(win32)
-    message(WARNING
-        "Windows full build is not yet possible: mcpelauncher-linker is "
-        "Android's Bionic linker (Linux-only) and libc-shim has no Win32 "
-        "backend. Use -DWINDOWS_PORT_STAGE=host-libs for the portable "
-        "stage, or see WINDOWS.md for the remaining work.")
+    # Bionic's linker is Linux-only; on Windows the linker:: API is
+    # backed by the Win32 ELF loader (win32/linker_win32.cpp).
+    add_library(linker STATIC win32/linker_win32.cpp)
+    target_include_directories(linker PUBLIC win32 win32/public_include)
+    target_link_libraries(linker PUBLIC win32-compat)
 endif()
 
 if (BUILD_CLIENT)
@@ -172,7 +172,9 @@ if (BUILD_CLIENT)
     add_subdirectory(properties-parser)
     add_subdirectory(arg-parser)
 
-    add_subdirectory(mcpelauncher-linker)
+    if(NOT WIN32)
+        add_subdirectory(mcpelauncher-linker)
+    endif()
     add_subdirectory(libc-shim)
     # MSA is only required with the client
     add_subdirectory(simple-ipc)
@@ -199,7 +201,7 @@ if (BUILD_CLIENT)
     add_subdirectory(libjnivm)
     add_subdirectory(mcpelauncher-client)
 endif()
-if (BUILD_CLIENT OR BUILD_UI)
+if ((BUILD_CLIENT OR BUILD_UI) AND NOT WIN32)
     add_subdirectory(mcpelauncher-errorwindow)
 endif()
 

@@ -15,7 +15,18 @@ void init();
 
 // Load an ELF shared object (and its DT_NEEDED dependencies) via the
 // registry. Returns a handle (Win32ElfHandle*) or nullptr.
+struct Dl_info {
+    const char* dli_fname = nullptr;
+    void* dli_fbase = nullptr;
+    const char* dli_sname = nullptr;
+    void* dli_saddr = nullptr;
+};
+
 void* dlopen(const char* filename, int flags);
+int dladdr(const void* addr, Dl_info* info);
+// extinfo (android_dlextinfo) is ignored on Windows: host symbol maps
+// are registered via load_library instead.
+void* dlopen_ext(const char* filename, int flags, const void* extinfo);
 void* dlsym(void* handle, const char* symbol);
 int dlclose(void* handle);
 int dlclose_unlocked(void* handle);
