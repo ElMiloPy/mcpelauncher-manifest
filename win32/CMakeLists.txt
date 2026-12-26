@@ -14,11 +14,14 @@ add_library(win32-compat STATIC elf_parse.cpp)
 target_include_directories(win32-compat PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(WIN32)
-    target_sources(win32-compat PRIVATE elf_loader_win32.cpp posix_shim_win32.cpp)
-    target_link_libraries(win32-compat PRIVATE kernel32)
-    # MinGW-w64 POSIX variant needs libwinpthread-1.dll at runtime
-    # unless it is linked statically.
-    target_link_options(win32-compat PRIVATE -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    target_sources(win32-compat PRIVATE elf_loader_win32.cpp posix_shim_win32.cpp host_wrappers_win32.cpp)
+    target_link_libraries(win32-compat PRIVATE kernel32 ws2_32)
+    # zlib built for MinGW (scripts/build-zlib-mingw.sh); guest libraries
+    # import inflate/deflate from libz.so.
+    if(DEFINED ENV{MINGW_ZLIB_ROOT} AND EXISTS "$ENV{MINGW_ZLIB_ROOT}/lib/libz.a")
+        target_include_directories(win32-compat PRIVATE "$ENV{MINGW_ZLIB_ROOT}/include")
+        target_link_libraries(win32-compat PRIVATE "$ENV{MINGW_ZLIB_ROOT}/lib/libz.a")
+    endif()
 endif()
 
 option(WIN32_PORT_TESTS "Build the ELF parser host test" OFF)
@@ -30,6 +33,9 @@ if(WIN32_PORT_TESTS)
         # winpthread must come after the objects; link it as a library
         # item (not a link option) so CMake orders it correctly.
         target_link_libraries(test_win32_loader PRIVATE win32-compat
+            -Wl,-Bstatic winpthread -Wl,-Bdynamic)
+        add_executable(test_registry_real tests/test_registry_real.cpp)
+        target_link_libraries(test_registry_real PRIVATE win32-compat
             -Wl,-Bstatic winpthread -Wl,-Bdynamic)
     endif()
 endif()

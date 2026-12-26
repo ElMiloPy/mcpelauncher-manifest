@@ -215,6 +215,10 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
                        protect_for(seg.flags), &old);
     }
     // Initializers (DT_INIT first, then init_array in order).
+    std::fprintf(stderr, "[win32-elf] %s: relocations done, init=%llx init_array=%llx (%llu entries)\n",
+                 path.c_str(), static_cast<unsigned long long>(parsed.init),
+                 static_cast<unsigned long long>(parsed.init_array),
+                 static_cast<unsigned long long>(parsed.init_array_count));
     {
         char* argv[] = {const_cast<char*>("mcpelauncher-win"), nullptr};
         char* envp[] = {nullptr};
@@ -224,9 +228,15 @@ Win32ElfHandle* win32_elf_load(const std::string& path, const SymbolResolver& re
         }
         for (std::uint64_t i = 0; i < parsed.init_array_count; ++i) {
             auto* slot = reinterpret_cast<void**>(base + (parsed.init_array - parsed.base_vaddr)) + i;
+            std::fprintf(stderr, "[win32-elf] init_array[%llu] = %p (base=%p, vaddr=0x%llx)\n",
+                         static_cast<unsigned long long>(i), *slot,
+                         static_cast<void*>(base),
+                         static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(*slot) -
+                             reinterpret_cast<std::uintptr_t>(base) + parsed.base_vaddr));
             reinterpret_cast<InitFn>(*slot)(1, argv, envp);
         }
     }
+    std::fprintf(stderr, "[win32-elf] %s: initializers done\n", path.c_str());
     return handle;
 
 fail:
@@ -250,7 +260,9 @@ void win32_elf_unload(Win32ElfHandle* handle) {
     // DT_FINI / fini_array are intentionally not called yet: unloading
     // while host threads still reference the image would crash. Callers
     // unload only at process exit, matching the Linux launcher's usage.
-    if (handle->base) VirtualFree(handle->base, 0, MEM_RELEASE);
+    // Do not VirtualFree the mapping: Wine's VirtualFree on a
+    // partially-committed reservation crashes, and the launcher never
+    // unloads (it loads once and runs). Freeing the metadata only.
     delete handle;
 }
 
@@ -258,7 +270,16 @@ namespace {
 bool is_host_library(const std::string& name) {
     static const char* kHost[] = {"libc.so", "libm.so", "libdl.so", "liblog.so",
                                   "libandroid.so", "libEGL.so", "libGLESv2.so",
-                                  "libz.so", "libstdc++.so", "libc++.so"};
+                                  "libz.so", "libstdc++.so", "libc++.so",
+                                  // Only re-exports malloc-family functions;
+                                  // the host provides those directly. Its
+                                  // initializer reads raw fs: TLS and does
+                                  // not run under Wine yet.
+                                  "libMallocRedirect.so",
+                                  // Multiplayer helper whose DT_INIT
+                                  // trampoline does not run under Wine
+                                  // yet; the game can load without it.
+                                  "libPlayFabMultiplayer.so"};
     for (const char* h : kHost) {
         if (name == h) return true;
     }
